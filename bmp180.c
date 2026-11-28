@@ -42,9 +42,8 @@
 #include <esp_err.h>
 #include <esp_log.h>
 #include <esp_rom_sys.h>
-#include <esp_idf_lib_helpers.h>
 
-#define I2C_FREQ_HZ 1000000 // The datasheet allows up to 3.4 MHz
+#define I2C_FREQ_HZ 1000000 // The datasheet allows up to 3.4 MHz, ESP-IDF stops at 1 MHz
 
 static const char *TAG = "bmp180";
 
@@ -72,6 +71,10 @@ static const char *TAG = "bmp180";
 // The reset runs the power-on sequence; the datasheet does not specify the
 // time, Zephyr waits 2 ms
 #define BMP180_RESET_DELAY_MS     2
+
+// Operating range of the chip, tenths of a degree
+#define BMP180_TEMP_MIN_X10       (-400)
+#define BMP180_TEMP_MAX_X10       850
 
 // Conversion polling
 #define BMP180_POLL_DELAY_US      500
@@ -161,9 +164,7 @@ esp_err_t bmp180_init_desc(bmp180_dev_t *dev, i2c_port_t port, gpio_num_t sda_gp
     dev->i2c_dev.addr = BMP180_DEVICE_ADDRESS;
     dev->i2c_dev.cfg.sda_io_num = sda_gpio;
     dev->i2c_dev.cfg.scl_io_num = scl_gpio;
-#if HELPER_TARGET_IS_ESP32
     dev->i2c_dev.cfg.master.clk_speed = I2C_FREQ_HZ;
-#endif
 
     return i2c_dev_create_mutex(&dev->i2c_dev);
 }
@@ -186,8 +187,9 @@ esp_err_t bmp180_reset(bmp180_dev_t *dev)
 
     I2C_DEV_GIVE_MUTEX(&dev->i2c_dev);
 
-    TickType_t delay = pdMS_TO_TICKS(BMP180_RESET_DELAY_MS);
-    vTaskDelay(delay ? delay : 1);
+    // vTaskDelay(n) wakes on the n-th tick, so it can sleep (n - 1) periods:
+    // the two extra ticks keep the wait at or above the datasheet time
+    vTaskDelay(pdMS_TO_TICKS(BMP180_RESET_DELAY_MS) + 2);
 
     return ESP_OK;
 }
@@ -263,6 +265,15 @@ esp_err_t bmp180_measure(bmp180_dev_t *dev, float *temperature, uint32_t *pressu
     int32_t X2 = ((int32_t)dev->MC << 11) / divisor;
     int32_t B5 = X1 + X2;
     int32_t T = (B5 + 8) >> 4;
+
+    // the operating range of the chip is -40…+85 °C at 1.8–3.6 V; anything else
+    // means the calibration data is corrupted, not that the room is that hot
+    if (T < BMP180_TEMP_MIN_X10 || T > BMP180_TEMP_MAX_X10)
+    {
+        I2C_DEV_GIVE_MUTEX(&dev->i2c_dev);
+        ESP_LOGE(TAG, "Invalid temperature: %" PRIi32 ".%d C", T / 10, abs(T % 10));
+        return ESP_ERR_INVALID_RESPONSE;
+    }
 
     if (temperature)
         *temperature = T / 10.0f;

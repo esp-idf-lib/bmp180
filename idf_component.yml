@@ -1,11 +1,9 @@
 ---
-version: 1.0.9
+version: 1.0.10
 description: Driver for BMP180 digital pressure sensor
 license: MIT
 dependencies:
   esp-idf-lib/i2cdev:
-    version: "*"
-  esp-idf-lib/esp_idf_lib_helpers:
     version: "*"
 maintainers:
   - Ruslan V. Uss (@UncleRus) <unclerus@gmail.com>
